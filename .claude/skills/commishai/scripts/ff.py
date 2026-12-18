@@ -750,6 +750,64 @@ def cmd_doctor(league, cfg, args) -> None:
 
 # --------------------------------------------------------------------- main
 
+def cmd_lineup(league, cfg, args) -> None:
+    """Move players between lineup slots via ESPN's API (dry run unless --apply)."""
+    import lineup as lu
+    week = current_week(league, cfg, args.week)
+    try:
+        items, notes = lu.plan_moves(league, cfg, week, args.move)
+        for n in notes:
+            print(n)
+        if not items:
+            print("nothing to change")
+            return
+        if not args.apply:
+            print(f"DRY RUN (week {week}): {len(items)} move(s) valid. Re-run with --apply to save.")
+            return
+        result = lu.apply_moves(cfg, week, items)
+        print(f"ESPN status: {result.get('status', 'unknown')}")
+        league2 = get_league(cfg, fresh=True)
+        _, after = lu.plan_moves(league2, cfg, week, args.move)
+        print("verified:", "; ".join(after))
+    except lu.LineupError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+
+def cmd_claim(league, cfg, args) -> None:
+    """Add a free agent now, or submit a waiver claim (dry run unless --apply)."""
+    import lineup as lu
+    week = current_week(league, cfg, args.week)
+    try:
+        tx_type, items, notes = lu.plan_claim(league, cfg, week, " ".join(args.add), args.drop)
+        print(f"{tx_type}: " + " / ".join(notes))
+        if not args.apply:
+            print("DRY RUN: valid. Re-run with --apply to submit."
+                  + (" Waiver claims process in the order submitted." if tx_type == "WAIVER" else ""))
+            return
+        result = lu.apply_claim(cfg, week, tx_type, items)
+        print(f"ESPN status: {result.get('status', 'unknown')}  id: {result.get('id', '?')}")
+        if tx_type == "WAIVER":
+            print(f"pending claims now: {len(lu.pending_claims(league, cfg, week))}")
+    except lu.LineupError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def cmd_pending(league, cfg, args) -> None:
+    """List this team's pending waiver claims."""
+    import lineup as lu
+    names = {p.playerId: p.name for t in league.teams for p in t.roster}
+    print("note: ESPN keeps settled claims marked PENDING in this view; confirm results with `transactions`.")
+    claims = lu.pending_claims(league, cfg, current_week(league, cfg, args.week))
+    if not claims:
+        print("no pending claims")
+    for n, c in enumerate(claims, 1):
+        parts = [f"{k} {names.get(pid, pid)}" for k, pid in c["items"]]
+        print(f"{n}. {c['type']} {c['status']}: " + " / ".join(parts))
+
+
 COMMANDS = {
     "snapshot": cmd_snapshot,
     "roster": cmd_roster,
@@ -762,7 +820,11 @@ COMMANDS = {
     "transactions": cmd_transactions,
     "review": cmd_review,
     "doctor": cmd_doctor,
+    "lineup": cmd_lineup,
+    "claim": cmd_claim,
+    "pending": cmd_pending,
 }
+
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -796,6 +858,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("review", help="grade a past week's lineup against the bench")
     sub.add_parser("doctor", help="validate config, auth, and connectivity")
+
+    p = sub.add_parser("lineup", help="move players between lineup slots via ESPN's API (dry run unless --apply)")
+    p.add_argument("move", nargs="+", help='NAME:SLOT, e.g. "Rodriguez:RB" "Tuten:BENCH" (slots: QB RB WR TE FLEX D/ST K BENCH IR)')
+    p.add_argument("--apply", action="store_true", help="actually save the change in ESPN")
+
+    p = sub.add_parser("claim", help="add a free agent or submit a waiver claim, with an optional drop (dry run unless --apply)")
+    p.add_argument("add", nargs="+", help="player to add")
+    p.add_argument("--drop", help="roster player to drop in the same move")
+    p.add_argument("--apply", action="store_true", help="actually submit it to ESPN")
+
+    sub.add_parser("pending", help="this team's pending waiver claims")
     return parser
 
 
